@@ -150,6 +150,8 @@ http://localhost:8080
 
 The server binds `0.0.0.0:8080` by default — for remote machines, just open the port (or use SSH port forwarding).
 
+## 🧩 Community Integrations
+
 For ComfyUI, see the [unofficial integration](https://github.com/hiroki-abe-58/ComfyUI-JoyAI-Video-Edit), tested only with commit `ca17e1d` and the `0811` checkpoint on Windows 11 with WSL2 and an RTX 5090; JoyAI-Video-Edit 1.1 remains untested.
 
 ## 📚 Citation
