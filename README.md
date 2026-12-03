@@ -16,10 +16,13 @@ JoyAI-Video-Edit is a real-time, instruction-guided video editing system for ope
 
 The system combines an MLLM-based condition encoder, a causal video VAE, and a 16B-parameter multimodal diffusion transformer. It is trained and deployed as an autoregressive diffusion editor, then accelerated with aligned autoregressive distribution matching distillation, long-horizon optimization, bounded KV-state inference, and deployment-oriented scheduling to sustain high-throughput 720p editing while reducing train-inference mismatch and accumulated temporal drift.
 
+https://github.com/user-attachments/assets/2770283b-57d3-49ff-a1d8-e1a604c23a8f
+
 https://github.com/user-attachments/assets/9faeb803-b52f-45ef-88c7-6fc92d569ba9
 
 ## 🔥🔥🔥 News!!
 
+- 2026.12.03: 🎉 "劈个茄子" (a TikTok content creator) built an impressive project: **[virtual try-on mirror](https://v.douyin.com/zcYqw_sfz_I/)** powered by our JoyAI-Video-Edit. You can also watch the video overview above.
 - 2026.11.09: 🎉 We release **JoyAI-Video-Edit-1.1**, with improved reference-image-guided character replacement while preserving source motion. Download the **[new DiT weights](https://huggingface.co/jdopensource/JoyAI-Video-Edit/blob/main/dit/joyai_video_edit_dit_1101_face%2B%2B.pth)**.
 - 2026.10.09: 🎉 We open-source our **[example training scripts](training/README.md)** and release **[LongV2VBench](https://huggingface.co/datasets/EasonXiao-888/LongV2VBench)** for long-form video-to-video editing evaluation.
 - 2026.08.24: 🎉 Consumer GPU support landed — real-time streaming video editing on a single GeForce RTX 5090 (32 GB): 840 × 480 @ 24 FPS. **[Deployment Guide](DEPLOYMENT.md)**
