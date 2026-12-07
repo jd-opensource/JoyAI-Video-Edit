@@ -31,6 +31,7 @@ import uvicorn
 
 from xvideo.serving.pe import pe_available, pe_model_name
 from xvideo.serving.reference_images import REFERENCE_ROOT, router as reference_router
+from xvideo.serving.source_blend import validate_blend
 from xvideo.serving.joyomni_streaming import (
     JoyOmniRuntime,
     StreamingSettings,
@@ -978,6 +979,8 @@ def create_app(args: argparse.Namespace) -> FastAPI:
         max_temporal_ids = args.max_temporal_ids
         freeze_kv_on_static = args.freeze_kv_on_static
         static_diff_thresh = args.static_diff_thresh
+        # Kept per connection so automatic session resets carry it over.
+        source_blend = 0.0
         frames_since_session_reset = 0
         reset_count = 0
         next_frame_meta: dict[str, Any] | None = None
@@ -1269,11 +1272,13 @@ def create_app(args: argparse.Namespace) -> FastAPI:
                 raise RuntimeError(app.state.runtime_error)
             if session_settings is None:
                 raise RuntimeError("streaming settings are not initialized")
-            return runtime.create_v2v_session(
+            created = runtime.create_v2v_session(
                 prompt=session_prompt,
                 settings=session_settings,
                 ref_image=ref_image,
             )
+            created.set_source_blend(source_blend)
+            return created
 
         async def _run_work(func, *, timeout=None):
             task = asyncio.create_task(asyncio.to_thread(func))
@@ -1557,6 +1562,11 @@ def create_app(args: argparse.Namespace) -> FastAPI:
                         static_diff_thresh = float(
                             payload.get("static_diff_thresh", args.static_diff_thresh)
                         )
+                        try:
+                            source_blend = validate_blend(payload.get("source_blend", 0.0))
+                        except ValueError as exc:
+                            await _send_json({"type": "error", "message": str(exc)})
+                            continue
                         session_max_inflight = max(0, int(
                             payload.get("max_inflight_chunks", args.max_inflight_chunks) or 0
                         ))
@@ -1782,6 +1792,17 @@ def create_app(args: argparse.Namespace) -> FastAPI:
                                     h264_stream.set_quality(output_quality)
                         except (TypeError, ValueError):
                             pass
+                        continue
+                    elif msg_type == "set_source_blend":
+                        # Takes effect from the next chunk; the session and its KV history are kept.
+                        try:
+                            source_blend = validate_blend(payload.get("blend", source_blend))
+                        except ValueError as exc:
+                            await _send_json({"type": "error", "message": str(exc)})
+                            continue
+                        if session is not None:
+                            session.set_source_blend(source_blend)
+                        await _send_json({"type": "source_blend", "blend": source_blend})
                         continue
                     else:
                         await _send_json({"type": "error", "message": f"unknown message type: {msg_type}"})
