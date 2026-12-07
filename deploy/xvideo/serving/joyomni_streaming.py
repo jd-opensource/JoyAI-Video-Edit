@@ -20,6 +20,7 @@ from xvideo.models.pipeline import (
     PRECISION_TO_TYPE,
 )
 from xvideo.serving.graph_runner import GRAPH_WINDOW_CHUNKS, StreamingGraphRunner, graph_env_enabled
+from xvideo.serving.source_blend import apply_source_blend, validate_blend
 from xvideo.utils import _dynamic_resize_from_bucket, seed_everything
 
 DEFAULT_REFERENCE_IMG_IV2V_BASESIZE = 768
@@ -480,6 +481,8 @@ class JoyOmniV2VStreamingSession:
         self.ref_image_latent: torch.Tensor | None = None
         self.device = self.pipeline.transformer.device
         self.generator = torch.Generator(device=self.device).manual_seed(settings.seed)
+        # Blend factor read once per chunk; see source_blend.py.
+        self._source_blend: float = 0.0
 
         self._prev_static_gray: np.ndarray | None = None
         self._static_anchor_id: int | None = None
@@ -965,6 +968,11 @@ class JoyOmniV2VStreamingSession:
         self._timer_record(profile, "kv_store_forward_s", started)
         return runner.out_latents.clone()
 
+    def set_source_blend(self, blend: float) -> float:
+        """Set how much of the input latent to blend into each chunk's starting noise."""
+        self._source_blend = validate_blend(blend)
+        return self._source_blend
+
     def _denoise_chunk(
         self,
         ref_chunk_latent: torch.Tensor,
@@ -980,6 +988,12 @@ class JoyOmniV2VStreamingSession:
             device=self.device,
             dtype=self.target_dtype,
         )
+
+        source_blend = self._source_blend
+        if source_blend != 0.0:
+            current_chunk_latents = apply_source_blend(
+                current_chunk_latents, ref_chunk_latent, source_blend
+            )
 
         total_latent_frames = chunk_idx + 1
         chunk_window = self.pipeline._get_chunk_window(
