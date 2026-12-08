@@ -20,6 +20,7 @@ from xvideo.models.pipeline import (
     PRECISION_TO_TYPE,
 )
 from xvideo.serving.graph_runner import GRAPH_WINDOW_CHUNKS, StreamingGraphRunner, graph_env_enabled
+from xvideo.serving.history_noise import noisy_history_latents, validate_history_noise
 from xvideo.utils import _dynamic_resize_from_bucket, seed_everything
 
 DEFAULT_REFERENCE_IMG_IV2V_BASESIZE = 768
@@ -484,6 +485,11 @@ class JoyOmniV2VStreamingSession:
         self._prev_static_gray: np.ndarray | None = None
         self._static_anchor_id: int | None = None
 
+        # History noise level, read once per chunk (see history_noise.py), and its own
+        # generator, so turning it on never shifts the denoising noise sequence.
+        self._history_noise: float = 0.0
+        self._history_generator: torch.Generator | None = None
+
         self.target_dtype = PRECISION_TO_TYPE[self.cfg.dit_precision]
         self.vae_dtype = PRECISION_TO_TYPE[self.cfg.vae_precision]
         self.vae_autocast_enabled = self.vae_dtype != torch.float32
@@ -933,6 +939,22 @@ class JoyOmniV2VStreamingSession:
         )
         return cos.unsqueeze(0), sin.unsqueeze(0)
 
+    def set_history_noise(self, sigma: float) -> float:
+        """Set how much of each stored chunk's fine detail to re-noise (0 = off)."""
+        self._history_noise = validate_history_noise(sigma)
+        return self._history_noise
+
+    def _history_sigma(self, active_chunk_id: int, profile: dict[str, Any]) -> float:
+        # The scene's first chunk is the sink every later chunk attends to: always store it clean.
+        sigma = 0.0 if active_chunk_id == 0 else self._history_noise
+        if sigma > 0.0:
+            profile["history_noise"] = sigma
+            if self._history_generator is None:
+                self._history_generator = torch.Generator(device=self.device).manual_seed(
+                    self.settings.seed + 7919
+                )
+        return sigma
+
     @torch.no_grad()
     def _denoise_chunk_graph(
         self,
@@ -946,6 +968,8 @@ class JoyOmniV2VStreamingSession:
     ) -> torch.Tensor:
         profile["graph_path"] = 1
         runner.in_ref_latent.copy_(ref_chunk_latent.to(self.target_dtype))
+        sigma = self._history_sigma(active_chunk_id, profile)
+        runner.set_history_noise(sigma, self._history_generator if sigma > 0.0 else None)
         started = self._timer_start(self.device)
         runner.in_noise.copy_(current_chunk_latents.to(self.target_dtype))
         runner.full_graph.replay()
@@ -1116,9 +1140,15 @@ class JoyOmniV2VStreamingSession:
         self._timer_record(profile, "kv_store_setup_s", started)
 
         started = self._timer_start(self.device)
+        sigma = self._history_sigma(active_chunk_id, profile)
+        store_latents, store_timestep = noisy_history_latents(
+            current_chunk_latents.to(self.target_dtype),
+            sigma,
+            self._history_generator if sigma > 0.0 else None,
+        )
         self.pipeline._store_clean_chunk_kv_cache(
             self.pipeline.transformer,
-            clean_chunk_latents=current_chunk_latents.to(self.target_dtype),
+            clean_chunk_latents=store_latents,
             chunk_temporal_ids=current_chunk_temporal_ids.unsqueeze(0).expand(
                 current_chunk_latents.shape[0], -1
             ),
@@ -1128,6 +1158,7 @@ class JoyOmniV2VStreamingSession:
             pre_rope=True,
             cached_temporal_ids=store_cached_temporal_ids,
             store_mode=store_mode,
+            timestep_value=store_timestep,
         )
         self._timer_record(profile, "kv_store_forward_s", started)
         return current_chunk_latents

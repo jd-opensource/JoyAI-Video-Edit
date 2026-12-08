@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 import torch
 
 from xvideo.models.dit.rope import apply_rotary_emb
+from xvideo.serving.history_noise import mix_history, unit_fine_noise
 
 GRAPH_ENV = "JOYOMNI_CUDA_GRAPH"
 
@@ -74,6 +75,10 @@ class StreamingGraphRunner:
         self.in_ref_latent = torch.zeros(latent_shape, device=device, dtype=dtype)
         self.in_store_latent = torch.zeros(latent_shape, device=device, dtype=dtype)
         self.in_store_timestep = torch.zeros((latent_shape[0],), device=device, dtype=dtype)
+        # History noise (history_noise.py): read by the captured graph, so the level can
+        # change from chunk to chunk without a re-capture. Sigma 0 stores the exact latent.
+        self.in_store_noise = torch.zeros(latent_shape, device=device, dtype=torch.float32)
+        self.in_store_sigma = torch.zeros((), device=device, dtype=torch.float32)
         self.in_prompt = torch.zeros((1, self.txt_len, int(transformer.config.text_states_dim)),
                                      device=device, dtype=dtype)
         self.in_current_ids = torch.full((1, latent_shape[2]), self.max_temporal_ids,
@@ -153,7 +158,9 @@ class StreamingGraphRunner:
                 self.in_timestep.fill_(t_val)
                 pred = run_denoise()
                 lat32 = lat32 + pred.to(torch.float32) * dt
-            self.in_store_latent.copy_(lat32.to(self.dtype))
+            self.in_store_latent.copy_(
+                mix_history(lat32, self.in_store_noise, self.in_store_sigma).to(self.dtype)
+            )
             tf._graph_kv_assembler = None
             tf._graph_kv_writer = self._stage_writer
             try:
@@ -187,6 +194,13 @@ class StreamingGraphRunner:
         self.bound_token = token
         self.pool_dirty = True
         self.last_graph_chunk = -(10 ** 9)
+
+    def set_history_noise(self, sigma: float, generator: Optional[torch.Generator] = None) -> None:
+        """Set the history noise for the next replay, drawing fresh noise when sigma > 0."""
+        if sigma > 0.0:
+            self.in_store_noise.copy_(unit_fine_noise(self.in_store_noise.shape, generator, self.device))
+        self.in_store_sigma.fill_(sigma)
+        self.in_store_timestep.fill_(sigma * 1000.0)
 
     def _pos_freqs(self, pos: int) -> tuple[torch.Tensor, torch.Tensor]:
         return self.pos_cos[pos].unsqueeze(0), self.pos_sin[pos].unsqueeze(0)
